@@ -1,6 +1,6 @@
 # Continuity Expanded
 
-Continuity Expanded is a fork of [Continuity](https://github.com/PepperCode1/Continuity) by PepperCode1, modified by Hippokleides. It replaces Continuity rather than adding to it: it keeps the `continuity` mod ID, so the two cannot be installed together. It is not affiliated with or supported by the original project, so please report problems [here](https://github.com/HIPPOKLEIDES/Continuity/issues) rather than to Continuity.
+Continuity Expanded is a fork of [Continuity](https://github.com/PepperCode1/Continuity) by PepperCode1 and WesterosContinuity, modified by Hippokleides. It replaces Continuity rather than adding to it: it keeps the `continuity` mod ID, so the two cannot be installed together. It is not affiliated with or supported by the original project, so please report problems [here](https://github.com/HIPPOKLEIDES/Continuity/issues) rather than to Continuity.
 
 Like Continuity, it is licensed under the [GNU Lesser General Public License v3.0](LICENSE).
 
