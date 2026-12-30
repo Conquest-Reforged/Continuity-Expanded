@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.0.1+1.20.1-expanded.2-fix
+
+Fixes a crash with ArdaGrass 1.2 in 3.0.1+1.20.1-expanded.2. If you use ArdaGrass, update to this version. ArdaGrass itself does not need an update.
+
+- Restored the `SpriteCalculator.getSprite` and `calculateSprite` methods of Continuity 3.0.0, which ArdaGrass calls and Continuity 3.0.1 had removed.
+- Everything else is the same as in 3.0.1+1.20.1-expanded.2.
+
 ## 3.0.1+1.20.1-expanded.2
 
 First release of Continuity Expanded for Minecraft 1.20.1, based on Continuity 3.0.1. It has all features of 3.0.1+26.1-expanded.2, and also the sound based connection types at the end of this list.

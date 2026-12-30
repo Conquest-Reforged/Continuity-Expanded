@@ -3,6 +3,7 @@ package me.pepperbell.continuity.client.util;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.StampedLock;
 import java.util.function.Supplier;
 
@@ -58,6 +59,36 @@ public final class SpriteCalculator {
 		return !sprites.isEmpty() ? Set.copyOf(sprites) : Set.of(model.getParticleSprite());
 	}
 
+	/**
+	 * Returns a single sprite, as Continuity 3.0.0 did. Continuity itself uses {@link #getSprites}; this is kept because
+	 * other mods call it.
+	 */
+	public static Sprite getSprite(BlockState state, Direction face) {
+		return SPRITE_CACHES.get(face).getSprite(state);
+	}
+
+	/**
+	 * Returns a single sprite, as Continuity 3.0.0 did. Continuity itself uses {@link #calculateSprites}; this is kept
+	 * because other mods call it, such as ArdaGrass 1.2.
+	 */
+	public static Sprite calculateSprite(BlockState state, Direction face, Supplier<Random> randomSupplier) {
+		BakedModel model = MODELS.getModel(state);
+		try {
+			List<BakedQuad> quads = model.getQuads(state, face, randomSupplier.get());
+			if (!quads.isEmpty()) {
+				return quads.get(0).getSprite();
+			}
+			for (BakedQuad quad : model.getQuads(state, null, randomSupplier.get())) {
+				if (quad.getFace() == face) {
+					return quad.getSprite();
+				}
+			}
+		} catch (Exception e) {
+			//
+		}
+		return model.getParticleSprite();
+	}
+
 	public static void clearCache() {
 		for (SpriteCache cache : SPRITE_CACHES.values()) {
 			cache.clear();
@@ -67,6 +98,7 @@ public final class SpriteCalculator {
 	private static class SpriteCache {
 		private final Direction face;
 		private final Reference2ObjectOpenHashMap<BlockState, Set<Sprite>> spritesMap = new Reference2ObjectOpenHashMap<>();
+		private final ConcurrentHashMap<BlockState, Sprite> singleSprites = new ConcurrentHashMap<>();
 		private final Supplier<Random> randomSupplier = new Supplier<>() {
 			private final Random random = Random.create();
 
@@ -125,7 +157,18 @@ public final class SpriteCalculator {
 			return sprites;
 		}
 
+		public Sprite getSprite(BlockState state) {
+			Sprite sprite = singleSprites.get(state);
+			if (sprite == null) {
+				// Same seed as randomSupplier, which must only be used while holding the write lock
+				sprite = calculateSprite(state, face, () -> Random.create(42L));
+				singleSprites.put(state, sprite);
+			}
+			return sprite;
+		}
+
 		public void clear() {
+			singleSprites.clear();
 			long writeStamp = lock.writeLock();
 			try {
 				spritesMap.clear();
