@@ -9,6 +9,7 @@ import me.pepperbell.continuity.client.processor.AbstractQuadProcessorFactory;
 import me.pepperbell.continuity.client.processor.BaseProcessingPredicate;
 import me.pepperbell.continuity.client.processor.ProcessingPredicate;
 import me.pepperbell.continuity.client.properties.BaseCtmProperties;
+import me.pepperbell.continuity.client.properties.BasicConnectingCtmProperties;
 import me.pepperbell.continuity.client.util.QuadUtil;
 import me.pepperbell.continuity.client.util.TextureUtil;
 import net.fabricmc.fabric.api.renderer.v1.mesh.MutableQuadView;
@@ -21,6 +22,7 @@ import net.minecraft.world.BlockRenderView;
 public class SimpleQuadProcessor implements QuadProcessor {
 	protected SpriteProvider spriteProvider;
 	protected ProcessingPredicate processingPredicate;
+	protected boolean layer;
 
 	public SimpleQuadProcessor(SpriteProvider spriteProvider, ProcessingPredicate processingPredicate) {
 		this.spriteProvider = spriteProvider;
@@ -34,6 +36,24 @@ public class SimpleQuadProcessor implements QuadProcessor {
 		}
 		Sprite newSprite = spriteProvider.getSprite(quad, sprite, blockView, appearanceState, state, pos, randomSupplier, context);
 		return process(quad, sprite, newSprite);
+	}
+
+	public SpriteProvider spriteProvider() {
+		return spriteProvider;
+	}
+
+	public ProcessingPredicate processingPredicate() {
+		return processingPredicate;
+	}
+
+	/** Whether this processor has connect=layer. */
+	public boolean isLayer() {
+		return layer;
+	}
+
+	/** Whether this processor only gives the quad another sprite. */
+	public boolean replacesSprite() {
+		return true;
 	}
 
 	public static ProcessingResult process(MutableQuadView quad, Sprite oldSprite, @Nullable Sprite newSprite) {
@@ -56,7 +76,9 @@ public class SimpleQuadProcessor implements QuadProcessor {
 
 		@Override
 		public QuadProcessor createProcessor(T properties, Sprite[] sprites) {
-			return new SimpleQuadProcessor(spriteProviderFactory.createSpriteProvider(sprites, properties), BaseProcessingPredicate.fromProperties(properties));
+			SimpleQuadProcessor processor = new SimpleQuadProcessor(spriteProviderFactory.createSpriteProvider(sprites, properties), BaseProcessingPredicate.fromProperties(properties));
+			processor.layer = properties instanceof BasicConnectingCtmProperties connecting && connecting.getConnectionPredicate() == BasicConnectingCtmProperties.ConnectionType.LAYER;
+			return processor;
 		}
 
 		@Override

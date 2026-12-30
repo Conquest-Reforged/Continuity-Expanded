@@ -22,6 +22,7 @@ public class OverlayPropertiesSection {
 	@Nullable
 	protected BlockState tintBlock;
 	protected BlendMode layer = BlendMode.CUTOUT_MIPPED;
+	protected boolean fullBlockContacts;
 
 	public OverlayPropertiesSection(Properties properties, Identifier resourceId, String packId) {
 		this.properties = properties;
@@ -33,6 +34,22 @@ public class OverlayPropertiesSection {
 		parseTintIndex();
 		parseTintBlock();
 		parseLayer();
+		parseFullBlockContacts();
+	}
+
+	// fullBlockContacts=true: full source blocks set in front of a block beside a face spread the overlay onto that
+	// face, as shapes (vertical slabs) always do. Off by default, because grass in front of a dirt step would climb it.
+	protected void parseFullBlockContacts() {
+		String str = properties.getProperty("fullBlockContacts");
+		if (str == null) {
+			return;
+		}
+		String str1 = str.trim().toLowerCase(Locale.ROOT);
+		switch (str1) {
+			case "true" -> fullBlockContacts = true;
+			case "false" -> fullBlockContacts = false;
+			default -> ContinuityClient.LOGGER.warn("Unknown 'fullBlockContacts' value '" + str + "' in file '" + resourceId + "' in pack '" + packId + "'");
+		}
 	}
 
 	protected void parseTintIndex() {
@@ -110,6 +127,10 @@ public class OverlayPropertiesSection {
 
 	public BlendMode getLayer() {
 		return layer;
+	}
+
+	public boolean hasFullBlockContacts() {
+		return fullBlockContacts;
 	}
 
 	public interface Provider {

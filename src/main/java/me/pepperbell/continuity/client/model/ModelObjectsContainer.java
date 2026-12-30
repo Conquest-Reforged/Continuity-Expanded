@@ -1,5 +1,6 @@
 package me.pepperbell.continuity.client.model;
 
+import me.pepperbell.continuity.client.processor.LayerTiles;
 import me.pepperbell.continuity.impl.client.ContinuityFeatureStatesImpl;
 import net.fabricmc.fabric.api.renderer.v1.RendererAccess;
 import net.fabricmc.fabric.api.renderer.v1.mesh.MeshBuilder;
@@ -10,6 +11,8 @@ public class ModelObjectsContainer {
 	public final CtmBakedModel.CtmQuadTransform ctmQuadTransform = new CtmBakedModel.CtmQuadTransform();
 	public final EmissiveBakedModel.EmissiveBlockQuadTransform emissiveBlockQuadTransform = new EmissiveBakedModel.EmissiveBlockQuadTransform();
 	public final EmissiveBakedModel.EmissiveItemQuadTransform emissiveItemQuadTransform = new EmissiveBakedModel.EmissiveItemQuadTransform();
+
+	public final LayerTiles layerTiles = new LayerTiles();
 
 	public final ContinuityFeatureStatesImpl featureStates = new ContinuityFeatureStatesImpl();
 	public final MeshBuilder meshBuilder = RendererAccess.INSTANCE.getRenderer().meshBuilder();

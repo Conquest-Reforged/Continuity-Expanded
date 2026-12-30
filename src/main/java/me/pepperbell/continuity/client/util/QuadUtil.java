@@ -5,8 +5,11 @@ import net.fabricmc.fabric.api.renderer.v1.mesh.MutableQuadView;
 import net.fabricmc.fabric.api.renderer.v1.mesh.QuadEmitter;
 import net.fabricmc.fabric.api.renderer.v1.mesh.QuadView;
 import net.minecraft.client.texture.Sprite;
+import net.minecraft.util.function.BooleanBiFunction;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.shape.VoxelShape;
+import net.minecraft.util.shape.VoxelShapes;
 
 public final class QuadUtil {
 	public static void interpolate(MutableQuadView quad, Sprite oldSprite, Sprite newSprite) {
@@ -38,45 +41,241 @@ public final class QuadUtil {
 		quad.uv(3, lerpedMaxU, lerpedMinV);
 	}
 
-	public static void emitOverlayQuad(QuadEmitter emitter, Direction face, Sprite sprite, int color, RenderMaterial material) {
-		emitter.square(face, 0, 0, 1, 1, 0);
+	/**
+	 * Emits an overlay quad with the same geometry as the given base quad. The overlay sprite is mapped onto the block
+	 * face from the vertex positions, so it stays flush with faces of the block boundary (slab and
+	 * layer tops) and is clipped to faces that only cover part of the block face (slab sides, stair steps).
+	 */
+	public static void emitOverlayQuad(QuadEmitter emitter, QuadView quad, Sprite sprite, int color, RenderMaterial material) {
+		emitOverlayQuad(emitter, quad, sprite, color, material, 0);
+	}
+
+	/** As above, tagging the quad with {@code tag}, such as an {@link me.pepperbell.continuity.api.client.OverlaySourceTag}. */
+	public static void emitOverlayQuad(QuadEmitter emitter, QuadView quad, Sprite sprite, int color, RenderMaterial material, int tag) {
+		Direction face = quad.lightFace();
+		// Shrink towards the center of the sprite like block models do, as in assignLerpedUvs
+		float delta = sprite.getAnimationFrameDelta();
+		float minU = MathHelper.lerp(delta, sprite.getMinU(), (sprite.getMinU() + sprite.getMaxU()) * 0.5f);
+		float minV = MathHelper.lerp(delta, sprite.getMinV(), (sprite.getMinV() + sprite.getMaxV()) * 0.5f);
+		float uRange = (sprite.getMaxU() - sprite.getMinU()) * (1 - delta);
+		float vRange = (sprite.getMaxV() - sprite.getMinV()) * (1 - delta);
+		for (int i = 0; i < 4; i++) {
+			float x = quad.x(i);
+			float y = quad.y(i);
+			float z = quad.z(i);
+			emitter.pos(i, x, y, z);
+			emitter.uv(i, minU + getFaceU(face, x, z) * uRange, minV + getFaceV(face, y, z) * vRange);
+		}
+		emitter.cullFace(quad.cullFace());
+		emitter.nominalFace(face);
 		emitter.color(color, color, color, color);
-		assignLerpedUvs(emitter, sprite);
 		emitter.material(material);
+		emitter.tag(tag);
 		emitter.emit();
 	}
 
-	public static boolean isQuadUnitSquare(QuadView quad) {
-		int indexA;
-		int indexB;
-		switch (quad.lightFace().getAxis()) {
-			case X:
-				indexA = 1;
-				indexB = 2;
-				break;
-			case Y:
-				indexA = 0;
-				indexB = 2;
-				break;
-			case Z:
-				indexA = 1;
-				indexB = 0;
-				break;
-			default:
-				return false;
-		}
+	/**
+	 * Emits the part of an overlay quad that lies inside the given rectangle in face coordinates (u from the face's
+	 * left edge, v from its top edge, both 0..1 across the block face), with the sprite moved by (du, dv) so that, for
+	 * example, the edge of a side tile sits on a line inside the face instead of on the block edge. The rectangle is
+	 * also cut to where the moved sprite lies, so nothing samples outside it. The base quad must be an axis-aligned
+	 * rectangle in its face plane. Returns whether anything was emitted.
+	 */
+	public static boolean emitOverlayRect(QuadEmitter emitter, QuadView quad, Sprite sprite, int color, RenderMaterial material, int tag, float clipU0, float clipU1, float clipV0, float clipV1, float du, float dv) {
+		return emitOverlayRect(emitter, quad, sprite, color, material, tag, clipU0, clipU1, clipV0, clipV1, du, dv, CLIPPED_LIFT);
+	}
 
+	/**
+	 * As above, lifted by {@code lift} off the face. Clipped quads that overlap each other on one face need different
+	 * lifts, or they z-fight among themselves.
+	 */
+	public static boolean emitOverlayRect(QuadEmitter emitter, QuadView quad, Sprite sprite, int color, RenderMaterial material, int tag, float clipU0, float clipU1, float clipV0, float clipV1, float du, float dv, float lift) {
+		Direction face = quad.lightFace();
+		float u0 = Math.max(clipU0, du);
+		float u1 = Math.min(clipU1, 1 + du);
+		float v0 = Math.max(clipV0, dv);
+		float v1 = Math.min(clipV1, 1 + dv);
+		if (u1 - u0 < 0.0005f || v1 - v0 < 0.0005f) {
+			return false;
+		}
+		// Shrink towards the center of the sprite like block models do, as in assignLerpedUvs
+		float delta = sprite.getAnimationFrameDelta();
+		float minU = MathHelper.lerp(delta, sprite.getMinU(), (sprite.getMinU() + sprite.getMaxU()) * 0.5f);
+		float minV = MathHelper.lerp(delta, sprite.getMinV(), (sprite.getMinV() + sprite.getMaxV()) * 0.5f);
+		float uRange = (sprite.getMaxU() - sprite.getMinU()) * (1 - delta);
+		float vRange = (sprite.getMaxV() - sprite.getMinV()) * (1 - delta);
+		float[] p = new float[3];
+		float quadU0 = Float.POSITIVE_INFINITY, quadU1 = Float.NEGATIVE_INFINITY, quadV0 = Float.POSITIVE_INFINITY, quadV1 = Float.NEGATIVE_INFINITY;
 		for (int i = 0; i < 4; i++) {
-			float a = quad.posByIndex(i, indexA);
-			if ((a >= 0.0001f || a <= -0.0001f) && (a >= 1.0001f || a <= 0.9999f)) {
-				return false;
+			float u = getFaceU(face, quad.x(i), quad.z(i));
+			float v = getFaceV(face, quad.y(i), quad.z(i));
+			quadU0 = Math.min(quadU0, u);
+			quadU1 = Math.max(quadU1, u);
+			quadV0 = Math.min(quadV0, v);
+			quadV1 = Math.max(quadV1, v);
+		}
+		if (Math.min(u1, quadU1) - Math.max(u0, quadU0) < 0.0005f || Math.min(v1, quadV1) - Math.max(v0, quadV0) < 0.0005f) {
+			return false;
+		}
+		for (int i = 0; i < 4; i++) {
+			p[0] = quad.x(i);
+			p[1] = quad.y(i);
+			p[2] = quad.z(i);
+			float u = MathHelper.clamp(getFaceU(face, p[0], p[2]), u0, u1);
+			float v = MathHelper.clamp(getFaceV(face, p[1], p[2]), v0, v1);
+			setFacePos(face, p, u, v);
+			// A clipped quad has other corners than the face below it, so the two interpolate slightly different
+			// depths and z-fight, mostly at a distance and at grazing angles. Lift it a little off the face.
+			emitter.pos(i, p[0] + face.getOffsetX() * lift, p[1] + face.getOffsetY() * lift, p[2] + face.getOffsetZ() * lift);
+			emitter.uv(i, minU + (u - du) * uRange, minV + (v - dv) * vRange);
+		}
+		emitter.cullFace(quad.cullFace());
+		emitter.nominalFace(face);
+		emitter.color(color, color, color, color);
+		emitter.material(material);
+		emitter.tag(tag);
+		emitter.emit();
+		return true;
+	}
+
+	public static final float CLIPPED_LIFT = 0.002f;
+
+	/** The face coordinates (u, v) of a block-space point on the given face, as used by {@link #emitOverlayRect}. */
+	public static float faceU(Direction face, double x, double z) {
+		return getFaceU(face, (float) x, (float) z);
+	}
+
+	public static float faceV(Direction face, double y, double z) {
+		return getFaceV(face, (float) y, (float) z);
+	}
+
+	// Inverse of getFaceU/getFaceV: moves the in-plane coordinates of p to face coordinates (u, v).
+	private static void setFacePos(Direction face, float[] p, float u, float v) {
+		switch (face) {
+			case DOWN -> { p[0] = u; p[2] = 1 - v; }
+			case UP -> { p[0] = u; p[2] = v; }
+			case SOUTH -> { p[0] = u; p[1] = 1 - v; }
+			case NORTH -> { p[0] = 1 - u; p[1] = 1 - v; }
+			case WEST -> { p[2] = u; p[1] = 1 - v; }
+			case EAST -> { p[2] = 1 - u; p[1] = 1 - v; }
+		}
+	}
+
+	// Horizontal texture coordinate of a point on the given face, in [0, 1] from the face's left edge. Uses the same
+	// layout as MutableQuadView#square, which matches the texture left/up directions in DirectionMaps.
+	private static float getFaceU(Direction face, float x, float z) {
+		return switch (face) {
+			case DOWN, UP, SOUTH -> x;
+			case NORTH -> 1 - x;
+			case WEST -> z;
+			case EAST -> 1 - z;
+		};
+	}
+
+	// Vertical texture coordinate of a point on the given face, in [0, 1] from the face's top edge.
+	private static float getFaceV(Direction face, float y, float z) {
+		return switch (face) {
+			case DOWN -> 1 - z;
+			case UP -> z;
+			default -> 1 - y;
+		};
+	}
+
+	/**
+	 * Returns whether the given quad lies in a plane perpendicular to its light face and within the block bounds, which
+	 * is required to project a block face texture onto it. The quad does not need to cover the whole face or lie on the
+	 * block boundary.
+	 */
+	public static boolean isQuadFlatInBlock(QuadView quad) {
+		int depthIndex = getAxisIndex(quad.lightFace().getAxis());
+		float depth = quad.posByIndex(0, depthIndex);
+		for (int i = 0; i < 4; i++) {
+			for (int j = 0; j < 3; j++) {
+				float p = quad.posByIndex(i, j);
+				if (p <= -0.0001f || p >= 1.0001f) {
+					return false;
+				}
 			}
-			float b = quad.posByIndex(i, indexB);
-			if ((b >= 0.0001f || b <= -0.0001f) && (b >= 1.0001f || b <= 0.9999f)) {
+			float d = quad.posByIndex(i, depthIndex);
+			if (d >= depth + 0.0001f || d <= depth - 0.0001f) {
 				return false;
 			}
 		}
 		return true;
+	}
+
+	/**
+	 * Returns whether the given quad lies on the block boundary in the direction of its light face, rather than being
+	 * inset like the top of a bottom slab. Only checks the first vertex, so the quad must already be known to be flat.
+	 */
+	public static boolean isQuadOnBlockBoundary(QuadView quad) {
+		Direction face = quad.lightFace();
+		float depth = quad.posByIndex(0, getAxisIndex(face.getAxis()));
+		float boundary = face.getDirection() == Direction.AxisDirection.POSITIVE ? 1 : 0;
+		return depth < boundary + 0.0001f && depth > boundary - 0.0001f;
+	}
+
+	/**
+	 * Returns whether the shape of the neighbor in the given in-plane direction borders the whole edge of the given flat
+	 * quad on that side. The neighbor's shape must touch the edge either blockView with the quad (just behind its plane) or
+	 * rising from it (just in front of its plane), and the quad must reach that side of the block. The shape is in the
+	 * neighbor's block space, which only differs from the quad's along the direction's axis.
+	 */
+	public static boolean isQuadEdgeBorderedBy(QuadView quad, Direction dir, VoxelShape neighborShape) {
+		Direction face = quad.lightFace();
+		int depthIndex = getAxisIndex(face.getAxis());
+		int dirIndex = getAxisIndex(dir.getAxis());
+		int edgeIndex = 3 - depthIndex - dirIndex;
+
+		float dirMin = Float.POSITIVE_INFINITY;
+		float dirMax = Float.NEGATIVE_INFINITY;
+		float edgeMin = Float.POSITIVE_INFINITY;
+		float edgeMax = Float.NEGATIVE_INFINITY;
+		for (int i = 0; i < 4; i++) {
+			float d = quad.posByIndex(i, dirIndex);
+			dirMin = Math.min(dirMin, d);
+			dirMax = Math.max(dirMax, d);
+			float e = quad.posByIndex(i, edgeIndex);
+			edgeMin = Math.min(edgeMin, e);
+			edgeMax = Math.max(edgeMax, e);
+		}
+		boolean reachesSide = dir.getDirection() == Direction.AxisDirection.POSITIVE ? dirMax > 0.9999f : dirMin < 0.0001f;
+		if (!reachesSide || edgeMax - edgeMin < 0.002f) {
+			return false;
+		}
+
+		VoxelShape side = neighborShape.getFace(dir.getOpposite());
+		if (side.isEmpty()) {
+			return false;
+		}
+
+		// Keep the tested strips slightly away from the quad's plane and the edge's ends so that shape boundaries
+		// that line up with them exactly still count as touching.
+		double depth = quad.posByIndex(0, depthIndex);
+		double behind = face.getDirection() == Direction.AxisDirection.POSITIVE ? -1 : 1;
+		return coversStrip(side, depthIndex, edgeIndex, edgeMin + 0.001, edgeMax - 0.001, depth + behind * 0.0001, depth + behind * 0.01)
+				|| coversStrip(side, depthIndex, edgeIndex, edgeMin + 0.001, edgeMax - 0.001, depth - behind * 0.0001, depth - behind * 0.01);
+	}
+
+	// Whether the shape covers the strip spanning the given range along the edge axis, the range between the given
+	// depths along the depth axis and the whole block along the remaining axis.
+	private static boolean coversStrip(VoxelShape shape, int depthIndex, int edgeIndex, double edgeMin, double edgeMax, double depthA, double depthB) {
+		double[] min = { 0, 0, 0 };
+		double[] max = { 1, 1, 1 };
+		min[depthIndex] = Math.min(depthA, depthB);
+		max[depthIndex] = Math.max(depthA, depthB);
+		min[edgeIndex] = edgeMin;
+		max[edgeIndex] = edgeMax;
+		VoxelShape strip = VoxelShapes.cuboid(min[0], min[1], min[2], max[0], max[1], max[2]);
+		return !VoxelShapes.matchesAnywhere(strip, shape, BooleanBiFunction.ONLY_FIRST);
+	}
+
+	private static int getAxisIndex(Direction.Axis axis) {
+		return switch (axis) {
+			case X -> 0;
+			case Y -> 1;
+			case Z -> 2;
+		};
 	}
 
 	/**

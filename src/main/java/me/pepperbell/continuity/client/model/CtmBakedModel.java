@@ -5,6 +5,7 @@ import java.util.function.Supplier;
 
 import me.pepperbell.continuity.api.client.QuadProcessor;
 import me.pepperbell.continuity.client.config.ContinuityConfig;
+import me.pepperbell.continuity.client.processor.LayerTiles;
 import me.pepperbell.continuity.client.util.RenderUtil;
 import me.pepperbell.continuity.impl.client.ProcessingContextImpl;
 import net.fabricmc.fabric.api.renderer.v1.mesh.MutableQuadView;
@@ -19,7 +20,10 @@ import net.minecraft.util.math.random.Random;
 import net.minecraft.world.BlockRenderView;
 
 public class CtmBakedModel extends ForwardingBakedModel {
+	/** Passes for all processors. */
 	public static final int PASSES = 4;
+	/** All passes; those after the first PASSES are only for processors with connect=layer. */
+	public static final int LAYER_PASSES = 8;
 
 	protected final BlockState defaultState;
 	protected volatile Function<Sprite, QuadProcessors.Slice> defaultSliceFunc;
@@ -121,6 +125,8 @@ public class CtmBakedModel extends ForwardingBakedModel {
 		protected boolean useManualCulling;
 		protected Function<Sprite, QuadProcessors.Slice> sliceFunc;
 
+		protected LayerTiles layerTiles;
+
 		protected boolean active;
 
 		@Override
@@ -129,7 +135,7 @@ public class CtmBakedModel extends ForwardingBakedModel {
 				return false;
 			}
 
-			for (int pass = 0; pass < PASSES; pass++) {
+			for (int pass = 0; pass < LAYER_PASSES; pass++) {
 				Boolean result = transformOnce(quad, pass);
 				if (result != null) {
 					return result;
@@ -141,8 +147,13 @@ public class CtmBakedModel extends ForwardingBakedModel {
 
 		protected Boolean transformOnce(MutableQuadView quad, int pass) {
 			Sprite sprite = RenderUtil.getSpriteFinder().find(quad);
+			if (pass == 0) {
+				layerTiles.beginQuad(quad, sprite, pos);
+			}
+			layerTiles.beginPass(pass);
+
 			QuadProcessors.Slice slice = sliceFunc.apply(sprite);
-			QuadProcessor[] processors = pass == 0 ? slice.processors() : slice.multipassProcessors();
+			QuadProcessor[] processors = slice.forPass(pass);
 			for (QuadProcessor processor : processors) {
 				QuadProcessor.ProcessingResult result = processor.processQuad(quad, sprite, blockView, appearanceState, state, pos, randomSupplier, pass, processingContext);
 				if (result == QuadProcessor.ProcessingResult.NEXT_PROCESSOR) {
@@ -174,6 +185,7 @@ public class CtmBakedModel extends ForwardingBakedModel {
 			this.renderContext = renderContext;
 			this.useManualCulling = useManualCulling;
 			this.sliceFunc = sliceFunc;
+			layerTiles = ModelObjectsContainer.get().layerTiles;
 
 			active = true;
 
@@ -188,6 +200,7 @@ public class CtmBakedModel extends ForwardingBakedModel {
 			renderContext = null;
 			useManualCulling = false;
 			sliceFunc = null;
+			layerTiles.end();
 
 			active = false;
 
