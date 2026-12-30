@@ -7,6 +7,7 @@ import org.jetbrains.annotations.Nullable;
 
 import me.pepperbell.continuity.api.client.QuadProcessor;
 import me.pepperbell.continuity.client.config.ContinuityConfig;
+import me.pepperbell.continuity.client.processor.LayerTiles;
 import me.pepperbell.continuity.client.util.RenderUtil;
 import me.pepperbell.continuity.impl.client.ProcessingContextImpl;
 import net.fabricmc.fabric.api.client.model.loading.v1.wrapper.WrapperBlockStateModel;
@@ -22,7 +23,10 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.block.state.BlockState;
 
 public class CtmBlockStateModel extends WrapperBlockStateModel {
+	/** Passes for all processors. */
 	public static final int PASSES = 4;
+	/** All passes; those after the first PASSES are only for processors with connect=layer. */
+	public static final int LAYER_PASSES = 8;
 
 	protected final BlockState defaultState;
 	protected volatile Function<TextureAtlasSprite, QuadProcessors.Slice> defaultSliceFunc;
@@ -126,6 +130,8 @@ public class CtmBlockStateModel extends WrapperBlockStateModel {
 		protected Predicate<@Nullable Direction> cullTest;
 		protected Function<TextureAtlasSprite, QuadProcessors.Slice> sliceFunc;
 
+		protected LayerTiles layerTiles;
+
 		protected boolean active;
 
 		@Override
@@ -134,7 +140,7 @@ public class CtmBlockStateModel extends WrapperBlockStateModel {
 				return false;
 			}
 
-			for (int pass = 0; pass < PASSES; pass++) {
+			for (int pass = 0; pass < LAYER_PASSES; pass++) {
 				Boolean result = transformOnce(quad, pass);
 				if (result != null) {
 					return result;
@@ -146,8 +152,13 @@ public class CtmBlockStateModel extends WrapperBlockStateModel {
 
 		protected Boolean transformOnce(MutableQuadView quad, int pass) {
 			TextureAtlasSprite sprite = RenderUtil.getSpriteFinder().find(quad);
+			if (pass == 0) {
+				layerTiles.beginQuad(quad, sprite, pos);
+			}
+			layerTiles.beginPass(pass);
+
 			QuadProcessors.Slice slice = sliceFunc.apply(sprite);
-			QuadProcessor[] processors = pass == 0 ? slice.processors() : slice.multipassProcessors();
+			QuadProcessor[] processors = slice.forPass(pass);
 			for (QuadProcessor processor : processors) {
 				random.setSeed(randomSeed);
 				QuadProcessor.ProcessingResult result = processor.processQuad(quad, sprite, level, pos, appearanceState, state, random, pass, processingContext);
@@ -179,6 +190,7 @@ public class CtmBlockStateModel extends WrapperBlockStateModel {
 			this.randomSeed = randomSeed;
 			this.cullTest = cullTest;
 			this.sliceFunc = sliceFunc;
+			layerTiles = ModelObjectsContainer.get().layerTiles;
 
 			active = true;
 		}
@@ -190,6 +202,7 @@ public class CtmBlockStateModel extends WrapperBlockStateModel {
 			state = null;
 			cullTest = null;
 			sliceFunc = null;
+			layerTiles.end();
 
 			active = false;
 

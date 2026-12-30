@@ -6,6 +6,7 @@ import java.util.Properties;
 
 import me.pepperbell.continuity.client.ContinuityClient;
 import me.pepperbell.continuity.client.processor.ConnectionPredicate;
+import me.pepperbell.continuity.client.processor.LayerTiles;
 import me.pepperbell.continuity.client.util.SpriteCalculator;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
@@ -128,6 +129,13 @@ public class BasicConnectingCtmProperties extends BaseCtmProperties {
 			@Override
 			public boolean shouldConnect(BlockAndTintGetter level, BlockPos pos, BlockState appearanceState, BlockState state, BlockPos otherPos, BlockState otherAppearanceState, BlockState otherState, Direction face, TextureAtlasSprite quadSprite) {
 				return appearanceState == otherAppearanceState;
+			}
+		},
+		/** Same block, and the same tile after all passes before this one. */
+		LAYER {
+			@Override
+			public boolean shouldConnect(BlockAndTintGetter level, BlockPos pos, BlockState appearanceState, BlockState state, BlockPos otherPos, BlockState otherAppearanceState, BlockState otherState, Direction face, TextureAtlasSprite quadSprite) {
+				return LayerTiles.isSameTile(level, appearanceState, otherPos, otherAppearanceState, otherState, quadSprite);
 			}
 		};
 	}

@@ -66,6 +66,11 @@ public final class QuadUtil {
 	 * layer tops) and is clipped to faces that only cover part of the block face (slab sides, stair steps).
 	 */
 	public static void emitOverlayQuad(QuadEmitter emitter, QuadView quad, TextureAtlasSprite sprite, int color, ChunkSectionLayer chunkLayer, TriState ao) {
+		emitOverlayQuad(emitter, quad, sprite, color, chunkLayer, ao, 0);
+	}
+
+	/** As above, tagging the quad with {@code tag}, such as an {@link me.pepperbell.continuity.api.client.OverlaySourceTag}. */
+	public static void emitOverlayQuad(QuadEmitter emitter, QuadView quad, TextureAtlasSprite sprite, int color, ChunkSectionLayer chunkLayer, TriState ao, int tag) {
 		Direction face = quad.lightFace();
 		float minU = sprite.getU0();
 		float minV = sprite.getV0();
@@ -86,7 +91,97 @@ public final class QuadUtil {
 		emitter.chunkLayer(chunkLayer);
 		emitter.itemRenderType(chunkLayer == ChunkSectionLayer.TRANSLUCENT ? Sheets.translucentBlockItemSheet() : Sheets.cutoutBlockItemSheet());
 		emitter.ambientOcclusion(ao);
+		emitter.tag(tag);
 		emitter.emit();
+	}
+
+	/**
+	 * Emits the part of an overlay quad that lies inside the given rectangle in face coordinates (u from the face's
+	 * left edge, v from its top edge, both 0..1 across the block face), with the sprite moved by (du, dv) so that, for
+	 * example, the edge of a side tile sits on a line inside the face instead of on the block edge. The rectangle is
+	 * also cut to where the moved sprite lies, so nothing samples outside it. The base quad must be an axis-aligned
+	 * rectangle in its face plane. Returns whether anything was emitted.
+	 */
+	public static boolean emitOverlayRect(QuadEmitter emitter, QuadView quad, TextureAtlasSprite sprite, int color, ChunkSectionLayer chunkLayer, TriState ao, int tag, float clipU0, float clipU1, float clipV0, float clipV1, float du, float dv) {
+		return emitOverlayRect(emitter, quad, sprite, color, chunkLayer, ao, tag, clipU0, clipU1, clipV0, clipV1, du, dv, CLIPPED_LIFT);
+	}
+
+	/**
+	 * As above, lifted by {@code lift} off the face. Clipped quads that overlap each other on one face need different
+	 * lifts, or they z-fight among themselves.
+	 */
+	public static boolean emitOverlayRect(QuadEmitter emitter, QuadView quad, TextureAtlasSprite sprite, int color, ChunkSectionLayer chunkLayer, TriState ao, int tag, float clipU0, float clipU1, float clipV0, float clipV1, float du, float dv, float lift) {
+		Direction face = quad.lightFace();
+		float u0 = Math.max(clipU0, du);
+		float u1 = Math.min(clipU1, 1 + du);
+		float v0 = Math.max(clipV0, dv);
+		float v1 = Math.min(clipV1, 1 + dv);
+		if (u1 - u0 < 0.0005f || v1 - v0 < 0.0005f) {
+			return false;
+		}
+		float minU = sprite.getU0();
+		float minV = sprite.getV0();
+		float uRange = sprite.getU1() - minU;
+		float vRange = sprite.getV1() - minV;
+		float[] p = new float[3];
+		float quadU0 = Float.POSITIVE_INFINITY, quadU1 = Float.NEGATIVE_INFINITY, quadV0 = Float.POSITIVE_INFINITY, quadV1 = Float.NEGATIVE_INFINITY;
+		for (int i = 0; i < 4; i++) {
+			float u = getFaceU(face, quad.x(i), quad.z(i));
+			float v = getFaceV(face, quad.y(i), quad.z(i));
+			quadU0 = Math.min(quadU0, u);
+			quadU1 = Math.max(quadU1, u);
+			quadV0 = Math.min(quadV0, v);
+			quadV1 = Math.max(quadV1, v);
+		}
+		if (Math.min(u1, quadU1) - Math.max(u0, quadU0) < 0.0005f || Math.min(v1, quadV1) - Math.max(v0, quadV0) < 0.0005f) {
+			return false;
+		}
+		for (int i = 0; i < 4; i++) {
+			p[0] = quad.x(i);
+			p[1] = quad.y(i);
+			p[2] = quad.z(i);
+			float u = Math.clamp(getFaceU(face, p[0], p[2]), u0, u1);
+			float v = Math.clamp(getFaceV(face, p[1], p[2]), v0, v1);
+			setFacePos(face, p, u, v);
+			// A clipped quad has other corners than the face below it, so the two interpolate slightly different
+			// depths and z-fight, mostly at a distance and at grazing angles. Lift it a little off the face.
+			emitter.pos(i, p[0] + face.getStepX() * lift, p[1] + face.getStepY() * lift, p[2] + face.getStepZ() * lift);
+			emitter.uv(i, minU + (u - du) * uRange, minV + (v - dv) * vRange);
+		}
+		emitter.cullFace(quad.cullFace());
+		emitter.nominalFace(face);
+		emitter.color(color, color, color, color);
+		emitter.atlas(QuadAtlas.BLOCK);
+		emitter.animated(sprite.contents().isAnimated());
+		emitter.chunkLayer(chunkLayer);
+		emitter.itemRenderType(chunkLayer == ChunkSectionLayer.TRANSLUCENT ? Sheets.translucentBlockItemSheet() : Sheets.cutoutBlockItemSheet());
+		emitter.ambientOcclusion(ao);
+		emitter.tag(tag);
+		emitter.emit();
+		return true;
+	}
+
+	public static final float CLIPPED_LIFT = 0.002f;
+
+	/** The face coordinates (u, v) of a block-space point on the given face, as used by {@link #emitOverlayRect}. */
+	public static float faceU(Direction face, double x, double z) {
+		return getFaceU(face, (float) x, (float) z);
+	}
+
+	public static float faceV(Direction face, double y, double z) {
+		return getFaceV(face, (float) y, (float) z);
+	}
+
+	// Inverse of getFaceU/getFaceV: moves the in-plane coordinates of p to face coordinates (u, v).
+	private static void setFacePos(Direction face, float[] p, float u, float v) {
+		switch (face) {
+			case DOWN -> { p[0] = u; p[2] = 1 - v; }
+			case UP -> { p[0] = u; p[2] = v; }
+			case SOUTH -> { p[0] = u; p[1] = 1 - v; }
+			case NORTH -> { p[0] = 1 - u; p[1] = 1 - v; }
+			case WEST -> { p[2] = u; p[1] = 1 - v; }
+			case EAST -> { p[2] = 1 - u; p[1] = 1 - v; }
+		}
 	}
 
 	// Horizontal texture coordinate of a point on the given face, in [0, 1] from the face's left edge. Uses the same

@@ -1,0 +1,62 @@
+name: Publish release
+
+# Only ever started by hand, from the Actions tab. See RELEASING.md
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Where to publish
+        type: choice
+        options: [ all, curseforge, modrinth ]
+        default: all
+      dry_run:
+        description: Dry run (build and check, upload nothing)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency: publish
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+          check-latest: true
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v5
+      - name: Build and publish
+        env:
+          PLATFORM: ${{ inputs.platform }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+          MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+        run: |
+          case "$PLATFORM" in
+            curseforge) task=publishCurseforge ;;
+            modrinth) task=publishModrinth ;;
+            *) task=publishMods ;;
+          esac
+          args=(-Prelease)
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(-PdryRun)
+          elif [ "$PLATFORM" != "modrinth" ] && [ -z "$CURSEFORGE_TOKEN" ]; then
+            echo "::error::The CURSEFORGE_TOKEN secret is not set, see RELEASING.md"
+            exit 1
+          elif [ "$PLATFORM" = "modrinth" ] && [ -z "$MODRINTH_TOKEN" ]; then
+            echo "::error::The MODRINTH_TOKEN secret is not set, see RELEASING.md"
+            exit 1
+          fi
+          ./gradlew build "$task" "${args[@]}" --stacktrace
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-artifacts
+          path: build/libs/

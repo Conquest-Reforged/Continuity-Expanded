@@ -5,6 +5,7 @@ import java.util.function.Predicate;
 
 import org.jetbrains.annotations.Nullable;
 
+import me.pepperbell.continuity.api.client.OverlaySourceTag;
 import me.pepperbell.continuity.api.client.ProcessingDataProvider;
 import me.pepperbell.continuity.api.client.QuadProcessor;
 import me.pepperbell.continuity.client.processor.AbstractQuadProcessor;
@@ -31,6 +32,8 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.shapes.VoxelShape;
 
 public class StandardOverlayQuadProcessor extends AbstractQuadProcessor {
 	@Nullable
@@ -48,6 +51,8 @@ public class StandardOverlayQuadProcessor extends AbstractQuadProcessor {
 	protected BlockState tintBlock;
 	protected ChunkSectionLayer layer;
 	protected TriState ao;
+	/** Whether full blocks count as contact sources beside a face, like shapes (overlay property fullBlockContacts). */
+	protected boolean fullBlockContacts;
 
 	public StandardOverlayQuadProcessor(TextureAtlasSprite[] sprites, ProcessingPredicate processingPredicate, @Nullable Set<Identifier> matchTilesSet, @Nullable Predicate<BlockState> matchBlocksPredicate, @Nullable Set<Identifier> connectTilesSet, @Nullable Predicate<BlockState> connectBlocksPredicate, ConnectionPredicate connectionPredicate, int tintIndex, @Nullable BlockState tintBlock, ChunkSectionLayer layer) {
 		super(sprites, processingPredicate);
@@ -80,11 +85,234 @@ public class StandardOverlayQuadProcessor extends AbstractQuadProcessor {
 			QuadEmitter emitter = context.getExtraQuadEmitter();
 			int tintColor = RenderUtil.getTintColor(tintBlock, level, pos, tintIndex);
 			for (int i = 0; i < collector.spriteAmount; i++) {
-				QuadUtil.emitOverlayQuad(emitter, quad, collector.sprites[i], tintColor, layer, ao);
+				QuadUtil.emitOverlayQuad(emitter, quad, collector.sprites[i], tintColor, layer, ao, collector.sources[i]);
 			}
 			collector.clear();
 		}
+		if (ShapeContacts.mode != ShapeContacts.Mode.OFF && QuadUtil.isQuadOnBlockBoundary(quad)) {
+			emitShapeContacts(quad, level, pos, appearanceState, state, lightFace, sprite, context);
+		}
 		return ProcessingResult.NEXT_PROCESSOR;
+	}
+
+	// Side tiles by DirectionMaps position (left, down, right, up).
+	protected static final int[] SIDE_TILES = { 9, 1, 7, 15 };
+	// Corner tiles between DirectionMaps positions k and k + 1: left+down, down+right, right+up, up+left.
+	protected static final int[] CORNER_TILES = { 2, 0, 14, 16 };
+
+	/**
+	 * Overlays from shapes (vertical slabs and the like) that touch this face's plane without filling the block in front
+	 * of it, which the standard 17-tile logic never sees:
+	 * <ul>
+	 *     <li>A shape in the block in front ({@code pos + lightFace}) covers part of this face. In {@link ShapeContacts.Mode#EDGE}
+	 *     a side tile runs out from each edge of the part it covers, its edge moved onto the shape's edge; in
+	 *     {@link ShapeContacts.Mode#WRAP} the rest of the face is filled with the shape's own texture (and the
+	 *     neighbouring faces of this block take a side tile, in appliesOverlayAlongEdge).</li>
+	 *     <li>With {@link ShapeContacts#ends}, a shape in front of an in-plane neighbour that is set against that
+	 *     neighbour and reaches this face's edge spreads a side tile across the edge, only as wide as the shape, as
+	 *     the slab's top end does onto the block above the one it is set against.</li>
+	 * </ul>
+	 * Full blocks only count for the second case, and only with the overlay property fullBlockContacts, so grass and
+	 * ore overlays on and next to full blocks are unchanged.
+	 */
+	protected void emitShapeContacts(QuadView quad, BlockAndTintGetter level, BlockPos pos, BlockState appearanceState, BlockState state, Direction lightFace, TextureAtlasSprite quadSprite, ProcessingContext context) {
+		BlockPos.MutableBlockPos mutablePos = context.getData(ProcessingDataKeys.MUTABLE_POS);
+		Direction[] directions = DirectionMaps.getMap(lightFace)[0];
+		Direction back = lightFace.getOpposite();
+		int tintColor = Integer.MIN_VALUE;
+		QuadEmitter emitter = context.getExtraQuadEmitter();
+
+		boolean filled = false;
+		// The shape in front of this face.
+		mutablePos.setWithOffset(pos, lightFace);
+		BlockState frontState = level.getBlockState(mutablePos);
+		if (!frontState.isAir() && !isFullBlock(frontState, level, mutablePos)) {
+			BlockState frontAppearance = frontState.getAppearance(level, mutablePos, lightFace, state, pos);
+			if (isOverlaySource(mutablePos, frontAppearance, frontState, level, pos, appearanceState, state, lightFace, quadSprite)) {
+				VoxelShape contact = frontState.getShape(level, mutablePos).getFaceShape(back);
+				if (!contact.isEmpty()) {
+					tintColor = RenderUtil.getTintColor(tintBlock, level, pos, tintIndex);
+					int tag = OverlaySourceTag.of(lightFace);
+					TextureAtlasSprite fill = null;
+					if (ShapeContacts.mode == ShapeContacts.Mode.WRAP) {
+						for (TextureAtlasSprite s : SpriteCalculator.getSprites(frontAppearance, lightFace)) {
+							fill = s;
+							break;
+						}
+					}
+					if (fill != null) {
+						// The fill already plasters the whole face, so tiles from the shapes' ends would only overlap it
+						// and z-fight with it.
+						filled = true;
+					}
+					for (AABB box : contact.toAabbs()) {
+						float[] r = faceRect(lightFace, box, 0, 0, 0);
+						if (fill != null) {
+							// The rest of the face, around the covered rectangle.
+							QuadUtil.emitOverlayRect(emitter, quad, fill, tintColor, layer, ao, tag, 0, r[0], 0, 1, 0, 0);
+							QuadUtil.emitOverlayRect(emitter, quad, fill, tintColor, layer, ao, tag, r[1], 1, 0, 1, 0, 0);
+							QuadUtil.emitOverlayRect(emitter, quad, fill, tintColor, layer, ao, tag, r[0], r[1], 0, r[2], 0, 0);
+							QuadUtil.emitOverlayRect(emitter, quad, fill, tintColor, layer, ao, tag, r[0], r[1], r[3], 1, 0, 0);
+						} else {
+							// Side tiles from each edge of the covered rectangle that lies inside the face. The tile
+							// that names the side the rectangle is on, moved so that its block edge is the shape's edge.
+							if (r[0] > 0.001f) { // covers the right part: strip on the left, overlay from the right
+								QuadUtil.emitOverlayRect(emitter, quad, sprites[SIDE_TILES[2]], tintColor, layer, ao, tag, 0, r[0], r[2], r[3], r[0] - 1, 0);
+							}
+							if (r[1] < 0.999f) {
+								QuadUtil.emitOverlayRect(emitter, quad, sprites[SIDE_TILES[0]], tintColor, layer, ao, tag, r[1], 1, r[2], r[3], r[1], 0);
+							}
+							if (r[2] > 0.001f) { // covers the lower part: strip above, overlay from below
+								QuadUtil.emitOverlayRect(emitter, quad, sprites[SIDE_TILES[1]], tintColor, layer, ao, tag, r[0], r[1], 0, r[2], 0, r[2] - 1);
+							}
+							if (r[3] < 0.999f) {
+								QuadUtil.emitOverlayRect(emitter, quad, sprites[SIDE_TILES[3]], tintColor, layer, ao, tag, r[0], r[1], r[3], 1, 0, r[3]);
+							}
+						}
+					}
+				}
+			}
+		}
+
+		if (!ShapeContacts.ends || filled) {
+			return;
+		}
+		// Shapes in front of an in-plane neighbour, set against it and reaching this face's edge.
+		boolean[] sideTiles = new boolean[4];
+		for (int k = 0; k < 4; k++) {
+			Direction dir = directions[k];
+			if (sprites[SIDE_TILES[k]] == null) {
+				continue;
+			}
+			mutablePos.setWithOffset(pos, dir);
+			BlockState sideState = level.getBlockState(mutablePos);
+			// The shape must be set against a block that takes this overlay too, not floating beside an opening; a
+			// neighbour that is itself a source already applies the full side tile.
+			if (!isFullBlock(sideState, level, mutablePos)) {
+				continue;
+			}
+			BlockState sideAppearance = sideState.getAppearance(level, mutablePos, lightFace, state, pos);
+			// The neighbour may also be a source itself, such as the plaster wall a brick stands on, when the block in
+			// front of it is a full source too: the standard rule skips the neighbour then, because it is covered.
+			boolean sideIsSource = !hasSameOverlay(sideAppearance, lightFace);
+			if (sideIsSource && (!fullBlockContacts || !isOverlaySource(mutablePos, sideAppearance, sideState, level, pos, appearanceState, state, lightFace, quadSprite))) {
+				continue;
+			}
+			mutablePos.move(lightFace);
+			BlockState otherState = level.getBlockState(mutablePos);
+			boolean otherFull = isFullBlock(otherState, level, mutablePos);
+			if (otherState.isAir() || (!fullBlockContacts && otherFull) || (sideIsSource && !otherFull)) {
+				continue;
+			}
+			BlockState otherAppearance = otherState.getAppearance(level, mutablePos, lightFace, state, pos);
+			if (!isOverlaySource(mutablePos, otherAppearance, otherState, level, pos, appearanceState, state, lightFace, quadSprite)) {
+				continue;
+			}
+			VoxelShape contact = otherState.getShape(level, mutablePos).getFaceShape(back);
+			if (contact.isEmpty()) {
+				continue;
+			}
+			int tag = OverlaySourceTag.of(lightFace, dir);
+			if (ShapeContacts.mode == ShapeContacts.Mode.WRAP) {
+				// Wrap plasters the whole face the shape is set against, so the side tile runs the full width of
+				// this face, as it would from a full block there.
+				if (tintColor == Integer.MIN_VALUE) {
+					tintColor = RenderUtil.getTintColor(tintBlock, level, pos, tintIndex);
+				}
+				QuadUtil.emitOverlayRect(emitter, quad, sprites[SIDE_TILES[k]], tintColor, layer, ao, tag, 0, 1, 0, 1, 0, 0);
+				sideTiles[k] = true;
+				continue;
+			}
+			for (AABB box : contact.toAabbs()) {
+				float[] r = faceRect(lightFace, box, dir.getStepX(), dir.getStepY(), dir.getStepZ());
+				float u0 = 0, u1 = 1, v0 = 0, v1 = 1;
+				boolean touches;
+				switch (k) {
+					case 0 -> { touches = r[1] > -0.001f; v0 = r[2]; v1 = r[3]; } // left: rectangle ends at u = 0
+					case 1 -> { touches = r[2] < 1.001f; u0 = r[0]; u1 = r[1]; } // down: starts at v = 1
+					case 2 -> { touches = r[0] < 1.001f; v0 = r[2]; v1 = r[3]; }
+					default -> { touches = r[3] > -0.001f; u0 = r[0]; u1 = r[1]; }
+				}
+				if (!touches) {
+					continue;
+				}
+				if (tintColor == Integer.MIN_VALUE) {
+					tintColor = RenderUtil.getTintColor(tintBlock, level, pos, tintIndex);
+				}
+				QuadUtil.emitOverlayRect(emitter, quad, sprites[SIDE_TILES[k]], tintColor, layer, ao, tag, u0, u1, v0, v1, 0, 0, QuadUtil.CLIPPED_LIFT * 2);
+				sideTiles[k] = true;
+			}
+		}
+		if (ShapeContacts.mode == ShapeContacts.Mode.WRAP) {
+			emitShapeEndCorners(quad, level, pos, appearanceState, state, lightFace, quadSprite, directions, sideTiles, tintColor, emitter, mutablePos);
+		}
+	}
+
+	/**
+	 * Wrap: corner tiles round a shape's ends (and, with fullBlockContacts, a full block's). A shape set against the diagonal neighbour (pos + two in-plane
+	 * directions) plasters that block's face, so this face takes the corner tile, as from a full source block there:
+	 * above a vertical slab, the blocks beside the one its top end gives a side tile to. Only where both in-plane
+	 * neighbours are blocks that take this overlay themselves and neither gave this face a side tile already.
+	 */
+	protected void emitShapeEndCorners(QuadView quad, BlockAndTintGetter level, BlockPos pos, BlockState appearanceState, BlockState state, Direction lightFace, TextureAtlasSprite quadSprite, Direction[] directions, boolean[] sideTiles, int tintColor, QuadEmitter emitter, BlockPos.MutableBlockPos mutablePos) {
+		Direction back = lightFace.getOpposite();
+		for (int k = 0; k < 4; k++) {
+			int k1 = (k + 1) & 3;
+			if (sideTiles[k] || sideTiles[k1] || sprites[CORNER_TILES[k]] == null) {
+				continue;
+			}
+			Direction dir0 = directions[k];
+			Direction dir1 = directions[k1];
+			if (!takesOverlay(pos.relative(dir0), level, lightFace, state, pos) || !takesOverlay(pos.relative(dir1), level, lightFace, state, pos)) {
+				continue;
+			}
+			// The in-plane neighbours' own fronts must be open: a source there already gives this face its tiles.
+			mutablePos.setWithOffset(pos, dir0).move(lightFace);
+			if (!level.getBlockState(mutablePos).isAir()) {
+				continue;
+			}
+			mutablePos.setWithOffset(pos, dir1).move(lightFace);
+			if (!level.getBlockState(mutablePos).isAir()) {
+				continue;
+			}
+			mutablePos.setWithOffset(pos, dir0).move(dir1);
+			if (!takesOverlay(mutablePos.immutable(), level, lightFace, state, pos)) {
+				continue;
+			}
+			mutablePos.move(lightFace);
+			BlockState otherState = level.getBlockState(mutablePos);
+			// Full blocks count only with fullBlockContacts, as for the side tiles from their ends.
+			if (otherState.isAir() || (!fullBlockContacts && isFullBlock(otherState, level, mutablePos))) {
+				continue;
+			}
+			BlockState otherAppearance = otherState.getAppearance(level, mutablePos, lightFace, state, pos);
+			if (!isOverlaySource(mutablePos, otherAppearance, otherState, level, pos, appearanceState, state, lightFace, quadSprite)
+					|| otherState.getShape(level, mutablePos).getFaceShape(back).isEmpty()) {
+				continue;
+			}
+			if (tintColor == Integer.MIN_VALUE) {
+				tintColor = RenderUtil.getTintColor(tintBlock, level, pos, tintIndex);
+			}
+			QuadUtil.emitOverlayRect(emitter, quad, sprites[CORNER_TILES[k]], tintColor, layer, ao, OverlaySourceTag.of(dir0.getStepX() + dir1.getStepX() + lightFace.getStepX(), dir0.getStepY() + dir1.getStepY() + lightFace.getStepY(), dir0.getStepZ() + dir1.getStepZ() + lightFace.getStepZ()), 0, 1, 0, 1, 0, 0);
+		}
+	}
+
+	// A full block that takes this overlay (its face matches this rule), as the wall a shape is set against.
+	protected boolean takesOverlay(BlockPos otherPos, BlockAndTintGetter level, Direction lightFace, BlockState state, BlockPos pos) {
+		BlockState otherState = level.getBlockState(otherPos);
+		if (!isFullBlock(otherState, level, otherPos)) {
+			return false;
+		}
+		return hasSameOverlay(otherState.getAppearance(level, otherPos, lightFace, state, pos), lightFace);
+	}
+
+	// Face rectangle {u0, u1, v0, v1} of a box (in the block space of the block offset by (ox, oy, oz) from this one).
+	protected static float[] faceRect(Direction face, AABB box, int ox, int oy, int oz) {
+		float ua = QuadUtil.faceU(face, box.minX + ox, box.minZ + oz);
+		float ub = QuadUtil.faceU(face, box.maxX + ox, box.maxZ + oz);
+		float va = QuadUtil.faceV(face, box.minY + oy, box.minZ + oz);
+		float vb = QuadUtil.faceV(face, box.maxY + oy, box.maxZ + oz);
+		return new float[] { Math.min(ua, ub), Math.max(ua, ub), Math.min(va, vb), Math.max(va, vb) };
 	}
 
 	protected static boolean matchesAny(Set<Identifier> tiles, Set<TextureAtlasSprite> sprites) {
@@ -109,9 +337,16 @@ public class StandardOverlayQuadProcessor extends AbstractQuadProcessor {
 		if (isFullBlock(otherState, level, otherPos)) {
 			return isOverlaySource(otherPos, otherAppearanceState, otherState, level, pos, appearanceState, state, face, quadSprite);
 		}
-		return !otherState.isAir()
-				&& isOverlaySource(otherPos, otherAppearanceState, otherState, level, pos, appearanceState, state, face, quadSprite)
-				&& QuadUtil.isQuadEdgeBorderedBy(quad, dir, otherState.getShape(level, otherPos));
+		if (otherState.isAir() || !isOverlaySource(otherPos, otherAppearanceState, otherState, level, pos, appearanceState, state, face, quadSprite)) {
+			return false;
+		}
+		VoxelShape otherShape = otherState.getShape(level, otherPos);
+		if (QuadUtil.isQuadEdgeBorderedBy(quad, dir, otherShape)) {
+			return true;
+		}
+		// Wrap: a shape set against this block's side plasters that whole side (see emitShapeContacts), so the
+		// overlay carries on round the corner onto this face as if the shape were a full block.
+		return ShapeContacts.mode == ShapeContacts.Mode.WRAP && !otherShape.getFaceShape(dir.getOpposite()).isEmpty();
 	}
 
 	// OptiFine and Continuity never apply overlays from blocks with dynamic bounds. For mod compatibility, call isFullBlock
@@ -157,7 +392,8 @@ public class StandardOverlayQuadProcessor extends AbstractQuadProcessor {
 		mutablePos.setWithOffset(pos, dir0).move(dir1);
 		BlockState otherState = level.getBlockState(mutablePos);
 		BlockState otherAppearanceState = otherState.getAppearance(level, mutablePos, lightFace, state, pos);
-		if (appliesOverlay(mutablePos, otherAppearanceState, otherState, level, pos, appearanceState, state, lightFace, quadSprite)) {
+		if (appliesOverlay(mutablePos, otherAppearanceState, otherState, level, pos, appearanceState, state, lightFace, quadSprite)
+				|| appliesOverlayCornerWrap(dir0, dir1, mutablePos, otherAppearanceState, otherState, level, pos, appearanceState, state, lightFace, quadSprite)) {
 			if (!onBoundary) {
 				return true;
 			}
@@ -165,6 +401,17 @@ public class StandardOverlayQuadProcessor extends AbstractQuadProcessor {
 			return !level.getBlockState(mutablePos).isSolidRender();
 		}
 		return false;
+	}
+
+	// Wrap: a shape in the diagonal block that is set against either in-plane neighbour plasters that neighbour's side,
+	// so it gives the corner tile as a full block would.
+	protected boolean appliesOverlayCornerWrap(Direction dir0, Direction dir1, BlockPos otherPos, BlockState otherAppearanceState, BlockState otherState, BlockAndTintGetter level, BlockPos pos, BlockState appearanceState, BlockState state, Direction lightFace, TextureAtlasSprite quadSprite) {
+		if (ShapeContacts.mode != ShapeContacts.Mode.WRAP || otherState.isAir() || isFullBlock(otherState, level, otherPos)
+				|| !isOverlaySource(otherPos, otherAppearanceState, otherState, level, pos, appearanceState, state, lightFace, quadSprite)) {
+			return false;
+		}
+		VoxelShape shape = otherState.getShape(level, otherPos);
+		return !shape.getFaceShape(dir0.getOpposite()).isEmpty() || !shape.getFaceShape(dir1.getOpposite()).isEmpty();
 	}
 
 	// Handles an inside corner where a partial block, such as a slab, sits in front of this face. The block beyond it in
@@ -191,20 +438,20 @@ public class StandardOverlayQuadProcessor extends AbstractQuadProcessor {
 		return appliesOverlay(mutablePos, otherAppearanceState, otherState, level, pos, appearanceState, state, otherFace, quadSprite);
 	}
 
-	protected SpriteCollector fromTwoSidesAdj(SpriteCollector collector, @Nullable BlockState appearanceState0, @Nullable BlockState appearanceState1, Direction dir0, Direction dir1, int sprite, int spriteC01, BlockPos.MutableBlockPos mutablePos, BlockAndTintGetter level, BlockPos pos, BlockState appearanceState, BlockState state, Direction lightFace, TextureAtlasSprite quadSprite, boolean onBoundary) {
-		collector.add(sprites[sprite]);
+	protected SpriteCollector fromTwoSidesAdj(SpriteCollector collector, @Nullable BlockState appearanceState0, @Nullable BlockState appearanceState1, Direction dir0, Direction dir1, int sprite, int spriteC01, int source, BlockPos.MutableBlockPos mutablePos, BlockAndTintGetter level, BlockPos pos, BlockState appearanceState, BlockState state, Direction lightFace, TextureAtlasSprite quadSprite, boolean onBoundary) {
+		collector.add(sprites[sprite], source);
 		// OptiFine does not check whether the other two adjacent blocks have the same overlay before trying to apply
 		// the corner overlay. I consider this a bug since it is inconsistent with other cases, so it is fixed here by
 		// checking those blocks.
 		if ((hasSameOverlay(appearanceState0, lightFace)
 				|| hasSameOverlay(appearanceState1, lightFace))
 				&& appliesOverlayCorner(dir0, dir1, mutablePos, level, pos, appearanceState, state, lightFace, quadSprite, onBoundary)) {
-			collector.add(sprites[spriteC01]);
+			collector.add(sprites[spriteC01], OverlaySourceTag.of(dir0, dir1));
 		}
 		return collector;
 	}
 
-	protected SpriteCollector fromOneSide(SpriteCollector collector, @Nullable BlockState appearanceState0, @Nullable BlockState appearanceState1, @Nullable BlockState appearanceState2, Direction dir0, Direction dir1, Direction dir2, int sprite, int spriteC01, int spriteC12, BlockPos.MutableBlockPos mutablePos, BlockAndTintGetter level, BlockPos pos, BlockState appearanceState, BlockState state, Direction lightFace, TextureAtlasSprite quadSprite, boolean onBoundary) {
+	protected SpriteCollector fromOneSide(SpriteCollector collector, @Nullable BlockState appearanceState0, @Nullable BlockState appearanceState1, @Nullable BlockState appearanceState2, Direction dir0, Direction dir1, Direction dir2, int sprite, int spriteC01, int spriteC12, int source, BlockPos.MutableBlockPos mutablePos, BlockAndTintGetter level, BlockPos pos, BlockState appearanceState, BlockState state, Direction lightFace, TextureAtlasSprite quadSprite, boolean onBoundary) {
 		boolean c01;
 		boolean c12;
 		if (hasSameOverlay(appearanceState1, lightFace)) {
@@ -215,12 +462,12 @@ public class StandardOverlayQuadProcessor extends AbstractQuadProcessor {
 			c12 = hasSameOverlay(appearanceState2, lightFace);
 		}
 
-		collector.add(sprites[sprite]);
+		collector.add(sprites[sprite], source);
 		if (c01 && appliesOverlayCorner(dir0, dir1, mutablePos, level, pos, appearanceState, state, lightFace, quadSprite, onBoundary)) {
-			collector.add(sprites[spriteC01]);
+			collector.add(sprites[spriteC01], OverlaySourceTag.of(dir0, dir1));
 		}
 		if (c12 && appliesOverlayCorner(dir1, dir2, mutablePos, level, pos, appearanceState, state, lightFace, quadSprite, onBoundary)) {
-			collector.add(sprites[spriteC12]);
+			collector.add(sprites[spriteC12], OverlaySourceTag.of(dir1, dir2));
 		}
 		return collector;
 	}
@@ -229,14 +476,14 @@ public class StandardOverlayQuadProcessor extends AbstractQuadProcessor {
 		return dataProvider.getData(ProcessingDataKeys.SPRITE_COLLECTOR);
 	}
 
-	protected SpriteCollector prepareCollector(SpriteCollector collector, int sprite0) {
-		collector.add(sprites[sprite0]);
+	protected SpriteCollector prepareCollector(SpriteCollector collector, int sprite0, int source0) {
+		collector.add(sprites[sprite0], source0);
 		return collector;
 	}
 
-	protected SpriteCollector prepareCollector(SpriteCollector collector, int sprite0, int sprite1) {
-		collector.add(sprites[sprite0]);
-		collector.add(sprites[sprite1]);
+	protected SpriteCollector prepareCollector(SpriteCollector collector, int sprite0, int source0, int sprite1, int source1) {
+		collector.add(sprites[sprite0], source0);
+		collector.add(sprites[sprite1], source1);
 		return collector;
 	}
 
@@ -274,6 +521,11 @@ public class StandardOverlayQuadProcessor extends AbstractQuadProcessor {
 		// 1   *   4
 		//     2
 		int applications = 0;
+		// The neighbour that applies the overlay on each side (OverlaySourceTag), for mods that colour by position.
+		int source0 = 0;
+		int source1 = 0;
+		int source2 = 0;
+		int source3 = 0;
 
 		mutablePos.setWithOffset(pos, directions[0]).move(lightFace);
 		BlockState appearanceState0;
@@ -283,11 +535,13 @@ public class StandardOverlayQuadProcessor extends AbstractQuadProcessor {
 			appearanceState0 = state0.getAppearance(level, mutablePos, lightFace, state, pos);
 			if (appliesOverlayAlongEdge(quad, directions[0], mutablePos, appearanceState0, state0, level, pos, appearanceState, state, lightFace, quadSprite)) {
 				applications |= 0b0001;
+				source0 = OverlaySourceTag.of(directions[0]);
 			}
 		} else {
 			appearanceState0 = null;
 			if (appliesOverlayInsideCorner(directions[0], mutablePos, level, pos, appearanceState, state, lightFace, quadSprite)) {
 				applications |= 0b0001;
+				source0 = OverlaySourceTag.of(lightFace, directions[0]);
 			}
 		}
 
@@ -299,11 +553,13 @@ public class StandardOverlayQuadProcessor extends AbstractQuadProcessor {
 			appearanceState1 = state1.getAppearance(level, mutablePos, lightFace, state, pos);
 			if (appliesOverlayAlongEdge(quad, directions[1], mutablePos, appearanceState1, state1, level, pos, appearanceState, state, lightFace, quadSprite)) {
 				applications |= 0b0010;
+				source1 = OverlaySourceTag.of(directions[1]);
 			}
 		} else {
 			appearanceState1 = null;
 			if (appliesOverlayInsideCorner(directions[1], mutablePos, level, pos, appearanceState, state, lightFace, quadSprite)) {
 				applications |= 0b0010;
+				source1 = OverlaySourceTag.of(lightFace, directions[1]);
 			}
 		}
 
@@ -315,11 +571,13 @@ public class StandardOverlayQuadProcessor extends AbstractQuadProcessor {
 			appearanceState2 = state2.getAppearance(level, mutablePos, lightFace, state, pos);
 			if (appliesOverlayAlongEdge(quad, directions[2], mutablePos, appearanceState2, state2, level, pos, appearanceState, state, lightFace, quadSprite)) {
 				applications |= 0b0100;
+				source2 = OverlaySourceTag.of(directions[2]);
 			}
 		} else {
 			appearanceState2 = null;
 			if (appliesOverlayInsideCorner(directions[2], mutablePos, level, pos, appearanceState, state, lightFace, quadSprite)) {
 				applications |= 0b0100;
+				source2 = OverlaySourceTag.of(lightFace, directions[2]);
 			}
 		}
 
@@ -331,33 +589,36 @@ public class StandardOverlayQuadProcessor extends AbstractQuadProcessor {
 			appearanceState3 = state3.getAppearance(level, mutablePos, lightFace, state, pos);
 			if (appliesOverlayAlongEdge(quad, directions[3], mutablePos, appearanceState3, state3, level, pos, appearanceState, state, lightFace, quadSprite)) {
 				applications |= 0b1000;
+				source3 = OverlaySourceTag.of(directions[3]);
 			}
 		} else {
 			appearanceState3 = null;
 			if (appliesOverlayInsideCorner(directions[3], mutablePos, level, pos, appearanceState, state, lightFace, quadSprite)) {
 				applications |= 0b1000;
+				source3 = OverlaySourceTag.of(lightFace, directions[3]);
 			}
 		}
 
 		return switch (applications) {
-			case 0b1111 -> prepareCollector(getCollector(dataProvider), 8);
-			case 0b0111 -> prepareCollector(getCollector(dataProvider), 5);
-			case 0b1011 -> prepareCollector(getCollector(dataProvider), 6);
-			case 0b1101 -> prepareCollector(getCollector(dataProvider), 13);
-			case 0b1110 -> prepareCollector(getCollector(dataProvider), 12);
+			// A sprite covering several sides names the first of them (left, down, right, up) as its source.
+			case 0b1111 -> prepareCollector(getCollector(dataProvider), 8, source0);
+			case 0b0111 -> prepareCollector(getCollector(dataProvider), 5, source0);
+			case 0b1011 -> prepareCollector(getCollector(dataProvider), 6, source0);
+			case 0b1101 -> prepareCollector(getCollector(dataProvider), 13, source0);
+			case 0b1110 -> prepareCollector(getCollector(dataProvider), 12, source1);
 			//
-			case 0b0101 -> prepareCollector(getCollector(dataProvider), 9, 7);
-			case 0b1010 -> prepareCollector(getCollector(dataProvider), 1, 15);
+			case 0b0101 -> prepareCollector(getCollector(dataProvider), 9, source0, 7, source2);
+			case 0b1010 -> prepareCollector(getCollector(dataProvider), 1, source1, 15, source3);
 			//
-			case 0b0011 -> fromTwoSidesAdj(getCollector(dataProvider), appearanceState2, appearanceState3, directions[2], directions[3], 4, 14, mutablePos, level, pos, appearanceState, state, lightFace, quadSprite, onBoundary);
-			case 0b0110 -> fromTwoSidesAdj(getCollector(dataProvider), appearanceState3, appearanceState0, directions[3], directions[0], 3, 16, mutablePos, level, pos, appearanceState, state, lightFace, quadSprite, onBoundary);
-			case 0b1100 -> fromTwoSidesAdj(getCollector(dataProvider), appearanceState0, appearanceState1, directions[0], directions[1], 10, 2, mutablePos, level, pos, appearanceState, state, lightFace, quadSprite, onBoundary);
-			case 0b1001 -> fromTwoSidesAdj(getCollector(dataProvider), appearanceState1, appearanceState2, directions[1], directions[2], 11, 0, mutablePos, level, pos, appearanceState, state, lightFace, quadSprite, onBoundary);
+			case 0b0011 -> fromTwoSidesAdj(getCollector(dataProvider), appearanceState2, appearanceState3, directions[2], directions[3], 4, 14, source0, mutablePos, level, pos, appearanceState, state, lightFace, quadSprite, onBoundary);
+			case 0b0110 -> fromTwoSidesAdj(getCollector(dataProvider), appearanceState3, appearanceState0, directions[3], directions[0], 3, 16, source1, mutablePos, level, pos, appearanceState, state, lightFace, quadSprite, onBoundary);
+			case 0b1100 -> fromTwoSidesAdj(getCollector(dataProvider), appearanceState0, appearanceState1, directions[0], directions[1], 10, 2, source2, mutablePos, level, pos, appearanceState, state, lightFace, quadSprite, onBoundary);
+			case 0b1001 -> fromTwoSidesAdj(getCollector(dataProvider), appearanceState1, appearanceState2, directions[1], directions[2], 11, 0, source0, mutablePos, level, pos, appearanceState, state, lightFace, quadSprite, onBoundary);
 			//
-			case 0b0001 -> fromOneSide(getCollector(dataProvider), appearanceState1, appearanceState2, appearanceState3, directions[1], directions[2], directions[3], 9, 0, 14, mutablePos, level, pos, appearanceState, state, lightFace, quadSprite, onBoundary);
-			case 0b0010 -> fromOneSide(getCollector(dataProvider), appearanceState2, appearanceState3, appearanceState0, directions[2], directions[3], directions[0], 1, 14, 16, mutablePos, level, pos, appearanceState, state, lightFace, quadSprite, onBoundary);
-			case 0b0100 -> fromOneSide(getCollector(dataProvider), appearanceState3, appearanceState0, appearanceState1, directions[3], directions[0], directions[1], 7, 16, 2, mutablePos, level, pos, appearanceState, state, lightFace, quadSprite, onBoundary);
-			case 0b1000 -> fromOneSide(getCollector(dataProvider), appearanceState0, appearanceState1, appearanceState2, directions[0], directions[1], directions[2], 15, 2, 0, mutablePos, level, pos, appearanceState, state, lightFace, quadSprite, onBoundary);
+			case 0b0001 -> fromOneSide(getCollector(dataProvider), appearanceState1, appearanceState2, appearanceState3, directions[1], directions[2], directions[3], 9, 0, 14, source0, mutablePos, level, pos, appearanceState, state, lightFace, quadSprite, onBoundary);
+			case 0b0010 -> fromOneSide(getCollector(dataProvider), appearanceState2, appearanceState3, appearanceState0, directions[2], directions[3], directions[0], 1, 14, 16, source1, mutablePos, level, pos, appearanceState, state, lightFace, quadSprite, onBoundary);
+			case 0b0100 -> fromOneSide(getCollector(dataProvider), appearanceState3, appearanceState0, appearanceState1, directions[3], directions[0], directions[1], 7, 16, 2, source2, mutablePos, level, pos, appearanceState, state, lightFace, quadSprite, onBoundary);
+			case 0b1000 -> fromOneSide(getCollector(dataProvider), appearanceState0, appearanceState1, appearanceState2, directions[0], directions[1], directions[2], 15, 2, 0, source3, mutablePos, level, pos, appearanceState, state, lightFace, quadSprite, onBoundary);
 			//
 			case 0b0000 -> {
 				boolean s0 = hasSameOverlay(appearanceState0, lightFace);
@@ -373,16 +634,16 @@ public class StandardOverlayQuadProcessor extends AbstractQuadProcessor {
 				if (c01 | c12 | c23 | c30) {
 					SpriteCollector collector = getCollector(dataProvider);
 					if (c01) {
-						collector.add(sprites[2]);
+						collector.add(sprites[2], OverlaySourceTag.of(directions[0], directions[1]));
 					}
 					if (c12) {
-						collector.add(sprites[0]);
+						collector.add(sprites[0], OverlaySourceTag.of(directions[1], directions[2]));
 					}
 					if (c23) {
-						collector.add(sprites[14]);
+						collector.add(sprites[14], OverlaySourceTag.of(directions[2], directions[3]));
 					}
 					if (c30) {
-						collector.add(sprites[16]);
+						collector.add(sprites[16], OverlaySourceTag.of(directions[3], directions[0]));
 					}
 					yield collector;
 				}
@@ -398,10 +659,17 @@ public class StandardOverlayQuadProcessor extends AbstractQuadProcessor {
 		protected static final TextureAtlasSprite[] EMPTY_SPRITES = new TextureAtlasSprite[4];
 
 		protected TextureAtlasSprite[] sprites = new TextureAtlasSprite[4];
+		/** The {@link OverlaySourceTag} of each sprite, 0 when unknown. */
+		protected int[] sources = new int[4];
 		protected int spriteAmount;
 
 		public void add(@Nullable TextureAtlasSprite sprite) {
+			add(sprite, 0);
+		}
+
+		public void add(@Nullable TextureAtlasSprite sprite, int source) {
 			if (sprite != null) {
+				sources[spriteAmount] = source;
 				sprites[spriteAmount++] = sprite;
 			}
 		}
@@ -416,7 +684,9 @@ public class StandardOverlayQuadProcessor extends AbstractQuadProcessor {
 		@Override
 		public QuadProcessor createProcessor(StandardOverlayCtmProperties properties, TextureAtlasSprite[] sprites) {
 			OverlayPropertiesSection overlaySection = properties.getOverlayPropertiesSection();
-			return new StandardOverlayQuadProcessor(sprites, OverlayProcessingPredicate.fromProperties(properties), properties.getMatchTilesSet(), properties.getMatchBlocksPredicate(), properties.getConnectTilesSet(), properties.getConnectBlocksPredicate(), properties.getConnectionPredicate(), overlaySection.getTintIndex(), overlaySection.getTintBlock(), overlaySection.getLayer());
+			StandardOverlayQuadProcessor processor = new StandardOverlayQuadProcessor(sprites, OverlayProcessingPredicate.fromProperties(properties), properties.getMatchTilesSet(), properties.getMatchBlocksPredicate(), properties.getConnectTilesSet(), properties.getConnectBlocksPredicate(), properties.getConnectionPredicate(), overlaySection.getTintIndex(), overlaySection.getTintBlock(), overlaySection.getLayer());
+			processor.fullBlockContacts = overlaySection.hasFullBlockContacts();
+			return processor;
 		}
 
 		@Override

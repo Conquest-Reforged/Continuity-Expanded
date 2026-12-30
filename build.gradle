@@ -1,9 +1,10 @@
 plugins {
 	id 'net.fabricmc.fabric-loom' version "${loom_version}"
 	id 'maven-publish'
+	id 'me.modmuss50.mod-publish-plugin' version "${mod_publish_version}"
 }
 
-version = project.mod_version + '+' + project.mod_minecraft_version + '-expanded.' + project.expanded_version + getExtraBuildMetadata()
+version = project.mod_version + '+' + project.mod_minecraft_version + '-expanded.' + project.expanded_version + (project.hasProperty('release') ? '' : getExtraBuildMetadata())
 group = project.maven_group
 
 base {
@@ -96,5 +97,52 @@ publishing {
 		// Notice: This block does NOT have the same function as the block in the top level.
 		// The repositories here will be used for publishing your artifact, not for
 		// retrieving dependencies.
+	}
+}
+
+// The section of CHANGELOG.md for the version being released
+def releaseChangelog = providers.fileContents(layout.projectDirectory.file('CHANGELOG.md')).asText.map { text ->
+	def section = text.replace('\r\n', '\n').split(/(?m)^## /).find { it.readLines().first().trim() == project.version.toString() }
+	def body = section?.readLines()?.drop(1)?.join('\n')?.trim()
+	if (!body) {
+		throw new GradleException("CHANGELOG.md has no '## ${project.version}' section, add one before releasing")
+	}
+	return body
+}
+
+// Releases to CurseForge, and to Modrinth once modrinth_project_id is set. See RELEASING.md
+publishMods {
+	file = jar.archiveFile
+	displayName = "Continuity Expanded ${project.version}"
+	changelog = releaseChangelog
+	type = me.modmuss50.mpp.ReleaseType.of(project.publish_type)
+	modLoaders.add('fabric')
+
+	// Nothing is uploaded without -Prelease, a dry run copies the files to build/publishMods instead
+	dryRun = !project.hasProperty('release') || project.hasProperty('dryRun')
+
+	curseforge {
+		projectId = project.curseforge_project_id
+		accessToken = providers.environmentVariable('CURSEFORGE_TOKEN')
+		minecraftVersionList(project.publish_minecraft_versions)
+		client = true
+		server = false
+
+		requires('fabric-api')
+		optional('modmenu')
+		incompatible('continuity')
+	}
+
+	if (project.modrinth_project_id) {
+		modrinth {
+			projectId = project.modrinth_project_id
+			accessToken = providers.environmentVariable('MODRINTH_TOKEN')
+			minecraftVersionList(project.publish_minecraft_versions)
+			environment = CLIENT_ONLY
+
+			requires('fabric-api')
+			optional('modmenu')
+			incompatible('continuity')
+		}
 	}
 }

@@ -45,6 +45,11 @@ public class SimpleOverlayQuadProcessor extends SimpleQuadProcessor {
 		return ProcessingResult.NEXT_PROCESSOR;
 	}
 
+	@Override
+	public boolean replacesSprite() {
+		return false;
+	}
+
 	public static class Factory<T extends BaseCtmProperties & OverlayPropertiesSection.Provider> extends SimpleQuadProcessor.Factory<T> {
 		public Factory(SpriteProvider.Factory<? super T> spriteProviderFactory) {
 			super(spriteProviderFactory);

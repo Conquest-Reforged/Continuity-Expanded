@@ -9,6 +9,8 @@ import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.Reference2ReferenceOpenHashMap;
 import me.pepperbell.continuity.api.client.CachingPredicates;
 import me.pepperbell.continuity.api.client.QuadProcessor;
+import me.pepperbell.continuity.client.processor.LayerTiles;
+import me.pepperbell.continuity.client.processor.simple.SimpleQuadProcessor;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -23,6 +25,7 @@ public final class QuadProcessors {
 	private static Slice computeSlice(BlockState state, TextureAtlasSprite sprite) {
 		List<QuadProcessor> processorList = new ObjectArrayList<>();
 		List<QuadProcessor> multipassProcessorList = new ObjectArrayList<>();
+		List<QuadProcessor> layerProcessorList = new ObjectArrayList<>();
 
 		for (ProcessorHolder holder : processorHolders) {
 			QuadProcessor processor = holder.processor();
@@ -33,6 +36,9 @@ public final class QuadProcessors {
 						processorList.add(processor);
 						if (predicates.isValidForMultipass()) {
 							multipassProcessorList.add(processor);
+							if (processor instanceof SimpleQuadProcessor simple && simple.isLayer()) {
+								layerProcessorList.add(processor);
+							}
 						}
 					}
 				} else {
@@ -43,11 +49,12 @@ public final class QuadProcessors {
 
 		QuadProcessor[] processors = processorList.toArray(QuadProcessor[]::new);
 		QuadProcessor[] multipassProcessors = multipassProcessorList.toArray(QuadProcessor[]::new);
-		return new Slice(processors, multipassProcessors);
+		return new Slice(processors, multipassProcessors, layerProcessorList.toArray(QuadProcessor[]::new));
 	}
 
 	public static void reload(List<QuadProcessors.ProcessorHolder> processorHolders) {
 		QuadProcessors.processorHolders = processorHolders.toArray(ProcessorHolder[]::new);
+		LayerTiles.clearLayeredBlocks();
 		CACHE.clear();
 	}
 
@@ -59,7 +66,10 @@ public final class QuadProcessors {
 	public record ProcessorHolder(QuadProcessor processor, CachingPredicates predicates) {
 	}
 
-	public record Slice(QuadProcessor[] processors, QuadProcessor[] multipassProcessors) {
+	public record Slice(QuadProcessor[] processors, QuadProcessor[] multipassProcessors, QuadProcessor[] layerProcessors) {
+		public QuadProcessor[] forPass(int pass) {
+			return pass == 0 ? processors : pass < CtmBlockStateModel.PASSES ? multipassProcessors : layerProcessors;
+		}
 	}
 
 	private static class BlockStateKeyCache {

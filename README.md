@@ -30,6 +30,26 @@ Tags only exist once a world is loaded, so they are checked then. Unknown or emp
 
 - `connect_to_tag=<tag>` connects blocks that are both in the given block tag.
 - `connect_to_states=<property>,...` requires the named block state properties to have the same value. On its own it combines with `connect=block`.
+- `connect=layer` connects to the same block if it also got the same tile from the rules before this one. A rule that matches the middle tile of another rule can then find where the run of middle tiles ends, so one block can have wings, bays and a centre:
+
+```properties
+# ends.properties: 2 is the middle tile
+method=horizontal
+matchBlocks=mymod:frieze
+tiles=1 2 3 0
+```
+
+```properties
+# bays.properties: looks only at what is still middle
+method=horizontal
+matchTiles=./2
+connect=layer
+tiles=11 12 13 10
+```
+
+Up to eight rules can follow each other, from the fifth on only ones with `connect=layer`. Every "middle" needs a tile file of its own, even if it looks like another one. The earlier rules have to be plain replacements such as `ctm`, `horizontal`, `vertical`, `repeat` or `random`, not `ctm_compact` or `top`.
+
+For maintainers: `LayerTiles` relies on the class name of Sodium's `LevelSlice` and on its radius of 2 blocks (checked with Sodium 0.9.1). After a Sodium update, check a row of such blocks across a chunk border.
 
 ### Overlay ordering
 
