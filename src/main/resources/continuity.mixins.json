@@ -15,7 +15,8 @@
     "ReloadableResourceManagerImplAccessor",
     "RenderLayersMixin",
     "SpriteLoaderMixin",
-    "SpriteMixin"
+    "SpriteMixin",
+    "WorldRendererMixin"
   ],
   "injectors": {
     "defaultRequire": 1

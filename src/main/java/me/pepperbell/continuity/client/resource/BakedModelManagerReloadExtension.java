@@ -12,6 +12,8 @@ import org.jetbrains.annotations.Nullable;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import me.pepperbell.continuity.client.mixinterface.ModelLoaderExtension;
 import me.pepperbell.continuity.client.model.QuadProcessors;
+import me.pepperbell.continuity.client.properties.BlockTagReferences;
+import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.render.model.ModelLoader;
 import net.minecraft.client.render.model.SpriteAtlasManager;
 import net.minecraft.client.texture.Sprite;
@@ -26,6 +28,7 @@ public class BakedModelManagerReloadExtension {
 	private volatile List<QuadProcessors.ProcessorHolder> processorHolders;
 
 	public BakedModelManagerReloadExtension(ResourceManager resourceManager, Executor prepareExecutor) {
+		BlockTagReferences.startReload();
 		ctmLoadingResultFuture = CompletableFuture.supplyAsync(() -> CtmPropertiesLoader.loadAllWithState(resourceManager), prepareExecutor);
 		spriteLoaderLoadContext = new SpriteLoaderLoadContextImpl(ctmLoadingResultFuture.thenApply(CtmPropertiesLoader.LoadingResult::getTextureDependencies), wrapEmissiveModels);
 		EmissiveSuffixLoader.load(resourceManager);
@@ -61,6 +64,7 @@ public class BakedModelManagerReloadExtension {
 		List<QuadProcessors.ProcessorHolder> processorHolders = this.processorHolders;
 		if (processorHolders != null) {
 			QuadProcessors.reload(processorHolders);
+			BlockTagReferences.finishReload(MinecraftClient.getInstance().world != null);
 		}
 	}
 
